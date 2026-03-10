@@ -238,4 +238,132 @@ def build_summary_metrics(comparison_df: pd.DataFrame) -> dict[str, Any]:
         metrics_df[column] = pd.to_numeric(metrics_df[column], errors="coerce")
 
     complete_rows = metrics_df["status"].eq("ok").sum()
-    avg_9am = metrics_df["9am temperature"].
+    avg_9am = metrics_df["9am temperature"].mean()
+    avg_5pm = metrics_df["5pm temperature"].mean()
+    biggest_swing_row = metrics_df.loc[metrics_df["temperature difference"].abs().idxmax()] if metrics_df["temperature difference"].notna().any() else None
+
+    return {
+        "complete_rows": int(complete_rows),
+        "avg_9am": avg_9am,
+        "avg_5pm": avg_5pm,
+        "biggest_swing": biggest_swing_row,
+    }
+
+
+def format_metric_value(value: float | pd.Series | None, suffix: str = "") -> str:
+    if value is None or pd.isna(value):
+        return "N/A"
+    return f"{value:.1f}{suffix}"
+
+
+def main() -> None:
+    st.set_page_config(page_title="Commute Weather Compare", layout="wide")
+    st.title("Commute Weather Compare")
+    st.write(
+        "Compare local commuting weather across cities using Open-Meteo hourly forecasts. "
+        "Every city is evaluated in its own local timezone at 9:00 AM and 5:00 PM."
+    )
+
+    today = date.today()
+    max_forecast_date = today + timedelta(days=15)
+    city_options = {city_label(city_meta): city_meta for city_meta in DEFAULT_CITIES}
+    default_labels = [city_label(city_meta) for city_meta in DEFAULT_CITIES if city_is_default(city_meta)]
+
+    with st.sidebar:
+        st.header("Controls")
+        st.caption(f"{len(DEFAULT_CITIES)} cities available across Asia, Australia, Europe, the Middle East, and the US.")
+        selected_date = st.date_input(
+            "Forecast date",
+            value=today,
+            min_value=today,
+            max_value=max_forecast_date,
+            help="Open-Meteo forecast data is available for upcoming dates only.",
+        )
+        selected_labels = st.multiselect(
+            "Cities",
+            options=list(city_options.keys()),
+            default=default_labels,
+        )
+        st.caption("The default set is curated for a quick global comparison. Add more cities as needed.")
+
+    if not selected_labels:
+        st.info("Select at least one city to compare.")
+        return
+
+    selected_cities = [city_options[label] for label in selected_labels]
+    comparison_df, errors = build_comparison_dataframe(selected_cities, selected_date)
+    display_df = prepare_display_dataframe(comparison_df)
+    summary_metrics = build_summary_metrics(comparison_df)
+
+    if errors:
+        st.warning("Some city requests failed. The comparison still renders, with blanks for missing values.")
+
+    metric_col_1, metric_col_2, metric_col_3, metric_col_4 = st.columns(4)
+    metric_col_1.metric("Cities selected", len(selected_labels))
+    metric_col_2.metric("Complete city rows", summary_metrics["complete_rows"])
+    metric_col_3.metric("Avg 9:00 AM temp", format_metric_value(summary_metrics["avg_9am"], " C"))
+    metric_col_4.metric("Avg 5:00 PM temp", format_metric_value(summary_metrics["avg_5pm"], " C"))
+
+    biggest_swing_row = summary_metrics["biggest_swing"]
+    if biggest_swing_row is not None:
+        st.caption(
+            f"Largest temperature swing: {biggest_swing_row['city']} "
+            f"({format_metric_value(biggest_swing_row['temperature difference'], ' C')})."
+        )
+
+    st.caption(
+        f"Selected date: {selected_date.isoformat()}. "
+        "Times shown below are each city's local 9:00 AM and 5:00 PM values."
+    )
+
+    table_tab, charts_tab, details_tab = st.tabs(["Comparison table", "Charts", "Details"])
+
+    with table_tab:
+        st.dataframe(
+            display_df,
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "9:00 AM temp (C)": st.column_config.NumberColumn(format="%.1f"),
+                "9:00 AM UV": st.column_config.NumberColumn(format="%.1f"),
+                "5:00 PM temp (C)": st.column_config.NumberColumn(format="%.1f"),
+                "5:00 PM UV": st.column_config.NumberColumn(format="%.1f"),
+                "Temp change (C)": st.column_config.NumberColumn(format="%.1f"),
+            },
+        )
+
+    temp_chart_df = make_chart_frame(comparison_df, "9am temperature", "5pm temperature")
+    uv_chart_df = make_chart_frame(comparison_df, "9am UV index", "5pm UV index")
+
+    with charts_tab:
+        left_col, right_col = st.columns(2)
+
+        with left_col:
+            st.subheader("Temperature by city")
+            st.bar_chart(temp_chart_df.rename(columns={"9am temperature": "9:00 AM", "5pm temperature": "5:00 PM"}), width="stretch")
+
+        with right_col:
+            st.subheader("UV index by city")
+            st.bar_chart(uv_chart_df.rename(columns={"9am UV index": "9:00 AM", "5pm UV index": "5:00 PM"}), width="stretch")
+
+    with details_tab:
+        details_df = comparison_df[["city", "country", "timezone", "status"]].copy()
+        st.dataframe(details_df, width="stretch", hide_index=True)
+        if errors:
+            st.markdown("**API request issues**")
+            for error in errors:
+                st.caption(error)
+
+    st.caption(
+        "This structure is ready to extend with more hourly fields such as rain, wind, or "
+        "apparent temperature by updating HOURLY_VARIABLES and the extraction logic."
+    )
+
+
+if __name__ == "__main__":
+    if not runtime.exists():
+        print("This is a Streamlit app.")
+        print("Run it from the project folder with:")
+        print("  ./.venv/bin/streamlit run app.py")
+        sys.exit(1)
+    main()
