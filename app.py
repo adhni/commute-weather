@@ -13,6 +13,18 @@ from streamlit import runtime
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 HOURLY_VARIABLES = ["temperature_2m", "uv_index"]
 COMMUTE_HOURS = {"9am": 9, "5pm": 17}
+DEFAULT_SELECTED_CITY_NAMES = [
+    "Melbourne",
+    "Singapore",
+    "Bangkok",
+    "Ho Chi Minh City",
+    "Tokyo",
+    "Mumbai",
+    "Dubai",
+    "London",
+    "New York",
+    "Los Angeles",
+]
 
 # Keep city metadata in one place so adding more locations later is simple.
 DEFAULT_CITIES = [
@@ -42,6 +54,10 @@ DEFAULT_CITIES = [
 
 def city_label(city_meta: dict[str, Any]) -> str:
     return f"{city_meta['city']}, {city_meta['country']}"
+
+
+def city_is_default(city_meta: dict[str, Any]) -> bool:
+    return city_meta["city"] in DEFAULT_SELECTED_CITY_NAMES
 
 
 @st.cache_data(show_spinner=False)
@@ -177,47 +193,7 @@ def make_chart_frame(df: pd.DataFrame, first_column: str, second_column: str) ->
     return chart_df.apply(pd.to_numeric, errors="coerce")
 
 
-def main() -> None:
-    st.set_page_config(page_title="Commute Weather Compare", layout="wide")
-    st.title("Commute Weather Compare")
-    st.caption(
-        "Compare local 9:00 AM and 5:00 PM temperature and UV index across cities using "
-        "Open-Meteo hourly forecasts with automatic timezone conversion."
-    )
-
-    today = date.today()
-    max_forecast_date = today + timedelta(days=15)
-    city_options = {city_label(city_meta): city_meta for city_meta in DEFAULT_CITIES}
-
-    with st.sidebar:
-        st.header("Controls")
-        selected_date = st.date_input(
-            "Date",
-            value=today,
-            min_value=today,
-            max_value=max_forecast_date,
-            help="Open-Meteo forecast data is available for upcoming dates only.",
-        )
-        selected_labels = st.multiselect(
-            "Cities",
-            options=list(city_options.keys()),
-            default=list(city_options.keys()),
-        )
-
-    if not selected_labels:
-        st.info("Select at least one city to compare.")
-        return
-
-    selected_cities = [city_options[label] for label in selected_labels]
-    comparison_df, errors = build_comparison_dataframe(selected_cities, selected_date)
-
-    if errors:
-        st.warning("Some city requests failed. Missing values are shown as blank entries.")
-        for error in errors:
-            st.caption(error)
-
-    st.subheader("Commute Comparison Table")
-
+def prepare_display_dataframe(comparison_df: pd.DataFrame) -> pd.DataFrame:
     display_df = comparison_df[
         [
             "city",
@@ -240,31 +216,26 @@ def main() -> None:
     for column in numeric_columns:
         display_df[column] = pd.to_numeric(display_df[column], errors="coerce").round(1)
 
-    st.dataframe(display_df, width="stretch", hide_index=True)
-
-    temp_chart_df = make_chart_frame(comparison_df, "9am temperature", "5pm temperature")
-    uv_chart_df = make_chart_frame(comparison_df, "9am UV index", "5pm UV index")
-
-    left_col, right_col = st.columns(2)
-
-    with left_col:
-        st.subheader("Temperature by City")
-        st.bar_chart(temp_chart_df, width="stretch")
-
-    with right_col:
-        st.subheader("UV Index by City")
-        st.bar_chart(uv_chart_df, width="stretch")
-
-    st.caption(
-        "This structure is ready to extend with more hourly fields such as rain, wind, or "
-        "apparent temperature by updating HOURLY_VARIABLES and the extraction logic."
+    return display_df.rename(
+        columns={
+            "9am temperature": "9:00 AM temp (C)",
+            "9am UV index": "9:00 AM UV",
+            "5pm temperature": "5:00 PM temp (C)",
+            "5pm UV index": "5:00 PM UV",
+            "temperature difference": "Temp change (C)",
+        }
     )
 
 
-if __name__ == "__main__":
-    if not runtime.exists():
-        print("This is a Streamlit app.")
-        print("Run it from the project folder with:")
-        print("  ./.venv/bin/streamlit run app.py")
-        sys.exit(1)
-    main()
+def build_summary_metrics(comparison_df: pd.DataFrame) -> dict[str, Any]:
+    metrics_df = comparison_df.copy()
+    numeric_columns = [
+        "9am temperature",
+        "5pm temperature",
+        "temperature difference",
+    ]
+    for column in numeric_columns:
+        metrics_df[column] = pd.to_numeric(metrics_df[column], errors="coerce")
+
+    complete_rows = metrics_df["status"].eq("ok").sum()
+    avg_9am = metrics_df["9am temperature"].

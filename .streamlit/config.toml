@@ -4,3 +4,9 @@ gatherUsageStats = false
 [server]
 headless = true
 fileWatcherType = "none"
+
+[theme]
+primaryColor = "#0f766e"
+backgroundColor = "#f8fafc"
+secondaryBackgroundColor = "#e6f4f1"
+textColor = "#102a43"
